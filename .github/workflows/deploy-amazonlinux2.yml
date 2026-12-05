@@ -111,6 +111,27 @@ jobs:
         AWS_REGION: ${{ env.AWS_REGION }}
         SAM_CLI_TELEMETRY: 0
         
+    - name: Enable termination protection
+      run: |
+        STACK_NAME="LambdaFramework"
+        # Security Hub CloudFormation.3: スタックの誤削除を防ぐため終了保護を有効化する（冪等）
+        aws cloudformation update-termination-protection \
+          --enable-termination-protection \
+          --stack-name "$STACK_NAME" \
+          --region "$AWS_REGION"
+        PROTECTED=$(aws cloudformation describe-stacks \
+          --stack-name "$STACK_NAME" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].EnableTerminationProtection' \
+          --output text)
+        echo "EnableTerminationProtection: $PROTECTED"
+        if [ "$PROTECTED" != "True" ]; then
+          echo "::error::Termination protection is not enabled on $STACK_NAME"
+          exit 1
+        fi
+      env:
+        AWS_REGION: ${{ env.AWS_REGION }}
+        
     - name: Deploy status
       if: always()
       run: |
