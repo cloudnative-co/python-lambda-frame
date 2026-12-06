@@ -14,6 +14,12 @@ permissions:
   id-token: write
   contents: read
 
+# 同じスタックへの sam deploy を 2 つの workflow で同時に走らせない（両 workflow で同じ group 名）。
+# 実行中の CloudFormation 更新は中断しない。
+concurrency:
+  group: sam-deploy-LambdaFramework-${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -28,8 +34,9 @@ jobs:
     - name: Build Amazon Linux 2 compatible package
       run: |
         # Amazon Linux 2コンテナで依存関係をビルド
-        docker run --rm -v $(pwd):/var/task public.ecr.aws/lambda/python:3.10 \
-          bash -c "
+        # Lambda のベースイメージは ENTRYPOINT が /lambda-entrypoint.sh なので、シェルに置き換えて実行する
+        docker run --rm --entrypoint /bin/bash -v "$(pwd)":/var/task public.ecr.aws/lambda/python:3.10 \
+          -c "
             cd /var/task
             python -m pip install --upgrade pip
             pip install -r requirements.txt -t ./package
