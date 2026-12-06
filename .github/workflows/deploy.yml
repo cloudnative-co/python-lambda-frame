@@ -14,6 +14,12 @@ permissions:
   id-token: write
   contents: read
 
+# 同じスタックへの sam deploy を 2 つの workflow で同時に走らせない（両 workflow で同じ group 名）。
+# 実行中の CloudFormation 更新は中断しない。
+concurrency:
+  group: sam-deploy-LambdaFramework-${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -31,8 +37,9 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         # Amazon Linux 2コンテナで依存関係をビルド
-        docker run --rm -v $(pwd):/var/task public.ecr.aws/lambda/python:3.10 \
-          bash -c "
+        # Lambda のベースイメージは ENTRYPOINT が /lambda-entrypoint.sh なので、シェルに置き換えて実行する
+        docker run --rm --entrypoint /bin/bash -v "$(pwd)":/var/task public.ecr.aws/lambda/python:3.10 \
+          -c "
             cd /var/task
             python -m pip install --upgrade pip
             pip install -r requirements.txt -t ./package
@@ -98,15 +105,28 @@ jobs:
         echo "AWS Region: $AWS_REGION"
         echo "S3 Bucket: $S3_BUCKET"
         
+        # Security Hub CloudFormation.4: CloudFormation のサービスロール（実行ロール）を明示する。
+        # 本番（main）は vars.CFN_EXEC_ROLE_ARN_PROD を渡す。未設定のときは --role-arn を付けない
+        # （スタックに付いているロールがあれば CloudFormation はそれを使い続ける）。
+        ROLE_ARGS=()
+        if [ "${{ github.ref }}" = "refs/heads/main" ] && [ -n "$CFN_EXEC_ROLE_ARN_PROD" ]; then
+          ROLE_ARGS=(--role-arn "$CFN_EXEC_ROLE_ARN_PROD")
+          echo "CloudFormation service role: $CFN_EXEC_ROLE_ARN_PROD"
+        else
+          echo "::notice::CFN_EXEC_ROLE_ARN_PROD is not set for this ref; --role-arn is omitted"
+        fi
+
         # カスタムパッケージを使用してビルド
         sam build --use-container
         sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
           --stack-name $STACK_NAME \
           --s3-bucket $S3_BUCKET \
+          "${ROLE_ARGS[@]}" \
           --parameter-overrides ProjectName=${{ env.PROJECT_NAME }} Environment=$ENVIRONMENT
       env:
         AWS_REGION: ${{ env.AWS_REGION }}
         SAM_CLI_TELEMETRY: 0
+        CFN_EXEC_ROLE_ARN_PROD: ${{ vars.CFN_EXEC_ROLE_ARN_PROD }}
         
     - name: Deploy status
       if: always()
