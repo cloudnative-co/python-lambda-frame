@@ -1083,24 +1083,80 @@ DEFAULT_POLICY_NAME="${PROJECT_NAME}-github-actions-policy"
 read -p "IAMポリシー名を入力してください (デフォルト: $DEFAULT_POLICY_NAME): " POLICY_NAME_INPUT
 POLICY_NAME=${POLICY_NAME_INPUT:-$DEFAULT_POLICY_NAME}
 print_info "IAMポリシーの作成中... ($POLICY_NAME)"
+# 最小権限（Security Hub / IAM Access Analyzer の未使用権限への対応）:
+#   GitHub Actions の sam deploy が使う操作だけを、このプロジェクトのスタック・SAM 用バケット・
+#   CloudFormation 実行ロール（cfn-exec-<PROJECT_NAME>）に絞って許可する。
+#   スタック名は PROJECT_NAME と同じ前提（.github/workflows の STACK_NAME="LambdaFramework"）。
+#   Lambda レイヤーの作成は CloudFormation 実行ロールが行う。LayerWithoutCfnExecRole の 2 文は、
+#   実行ロールを使わずにデプロイする環境（deploy ブランチの開発環境など）のためだけに残している。
+#   実行ロールを使う環境では外してよい（本番 717279706449 のインラインポリシーでは外している）。
 POLICY_DOCUMENT=$(cat <<EOF
 {
     "Version": "2012-10-17",
     "Statement": [
         {
+            "Sid": "SamDeployStack",
             "Effect": "Allow",
             "Action": [
-                "cloudformation:*",
-                "s3:*",
-                "lambda:*",
-                "iam:*",
-                "logs:*",
-                "apigateway:*",
-                "events:*",
-                "sqs:*",
-                "sns:*",
-                "kms:*"
+                "cloudformation:CreateChangeSet",
+                "cloudformation:DescribeChangeSet",
+                "cloudformation:ExecuteChangeSet",
+                "cloudformation:DescribeStacks",
+                "cloudformation:DescribeStackEvents",
+                "cloudformation:GetTemplateSummary"
             ],
+            "Resource": "arn:aws:cloudformation:$AWS_REGION:$AWS_ACCOUNT_ID:stack/$PROJECT_NAME/*"
+        },
+        {
+            "Sid": "SamServerlessTransform",
+            "Effect": "Allow",
+            "Action": "cloudformation:CreateChangeSet",
+            "Resource": "arn:aws:cloudformation:$AWS_REGION:aws:transform/Serverless-2016-10-31"
+        },
+        {
+            "Sid": "SamArtifactBucketList",
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::$S3_BUCKET"
+        },
+        {
+            "Sid": "SamArtifactObjects",
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:AbortMultipartUpload"
+            ],
+            "Resource": "arn:aws:s3:::$S3_BUCKET/*"
+        },
+        {
+            "Sid": "PassCfnExecRole",
+            "Effect": "Allow",
+            "Action": "iam:PassRole",
+            "Resource": "arn:aws:iam::$AWS_ACCOUNT_ID:role/cfn-exec-$PROJECT_NAME",
+            "Condition": {
+                "StringEquals": {
+                    "iam:PassedToService": "cloudformation.amazonaws.com"
+                }
+            }
+        },
+        {
+            "Sid": "LayerWithoutCfnExecRole",
+            "Effect": "Allow",
+            "Action": [
+                "lambda:PublishLayerVersion",
+                "lambda:GetLayerVersion",
+                "lambda:DeleteLayerVersion"
+            ],
+            "Resource": [
+                "arn:aws:lambda:$AWS_REGION:$AWS_ACCOUNT_ID:layer:$PROJECT_NAME",
+                "arn:aws:lambda:$AWS_REGION:$AWS_ACCOUNT_ID:layer:$PROJECT_NAME:*"
+            ]
+        },
+        {
+            "Sid": "LayerListWithoutCfnExecRole",
+            "Effect": "Allow",
+            "Action": "lambda:ListLayerVersions",
             "Resource": "*"
         }
     ]
